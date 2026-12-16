@@ -60,7 +60,8 @@ def test_vertex_exact_for_a_parabola():
 def test_vertex_edge_and_non_peak_return_k():
     flat = np.zeros(10)
     assert t._vertex(flat, 5) == 5.0                              # flat parabola
-    assert t._vertex(np.arange(10.0), 5) == 5.0                   # rising, not a maximum
+    assert t._vertex(np.arange(10.0), 5) == 5.0                   # straight line (den = 0)
+    assert t._vertex(np.array([0., 2., 3.]), 1) == 1.0            # curved but rising: not a maximum
     assert t._vertex(np.arange(10.0), 0) == 0.0                   # no left neighbour
     assert t._vertex(np.arange(10.0), 9) == 9.0                   # no right neighbour
 
@@ -85,15 +86,18 @@ def test_plain_fft_cannot_resolve_1_cent_on_low_e_with_1s_frame():
 
 
 def test_plain_fft_longer_frame_is_better():
-    f_true = 82.9
+    f_true = 82.6                                                  # 0.4 Hz off a 1 Hz bin, 0.1 Hz off a 0.25 Hz bin
     e1 = abs(t.peak_freq(g.generate_note(f_true, 1.0), FS) - f_true)
     e4 = abs(t.peak_freq(g.generate_note(f_true, 4.0), FS) - f_true)
-    assert e4 < e1 + 1e-12 and e4 <= 0.125 + 1e-9
+    assert e4 < e1
+    for T in (1.0, 4.0):                                           # worst case over a sweep: half a bin, 1/(2T)
+        worst = max(abs(t.peak_freq(g.generate_note(f, T), FS) - f) for f in np.arange(82.0, 84.0, 0.05))
+        assert worst <= 1 / (2 * T) + 1e-9
 
 
 def test_search_range_is_respected():
     x = g.generate_note(60.0, 1.0)                                 # below FMIN = 70 Hz
-    assert t.peak_freq(x, FS) >= t.FMIN - 1.0
+    assert t.peak_freq(x, FS) >= t.FMIN
 
 
 # =====================================================================
@@ -126,6 +130,16 @@ def test_interp_works_for_other_sampling_rate():
 def test_interp_short_frame_still_reasonable():
     x = g.generate_note(440.0, 0.1)
     assert abs(cents_err(t.peak_freq_interp(x, FS), 440.0)) < 5.0
+
+
+def test_interp_low_e_short_frame_within_two_cents():
+    """Real tuner condition: E2 with 0.2 s frames (5 Hz bins), sweep of detunings."""
+    worst = 0.0
+    for c in range(-50, 51):
+        f_true = g.detune(g.note_to_freq("E2"), c)
+        x = g.generate_note(f_true, 0.2)
+        worst = max(worst, abs(cents_err(t.peak_freq_interp(x, FS), f_true)))
+    assert worst < 2.0                                             # measured about 1.7 cents
 
 
 def test_interp_noise_20db():
@@ -197,10 +211,17 @@ def test_hps_score_shape_and_peak_position():
     assert abs(int(np.argmax(score[70:2001])) + 70 - 200) <= 1
 
 
-def test_hps_short_frame_falls_back_to_interp():
-    x = g.generate_note(440.0, 0.004)                              # 176 samples: too short for H = 3
-    f = t.hps_freq(x, FS, n_harmonics=3, fmin=70, fmax=2000)
-    assert np.isfinite(f)
+@pytest.mark.parametrize("method", ["fft", "interp", "hps"])
+def test_too_short_frame_raises_clear_error(method):
+    x = g.generate_note(440.0, 20 / FS)                            # 20 samples: bins 2205 Hz apart, none in 70-2000 Hz
+    with pytest.raises(ValueError, match="frame too short"):
+        t.estimate(x, FS, method)
+
+
+def test_hps_falls_back_to_interp_when_range_above_hps_bins():
+    # HPS with H = 3 only has bins up to fs/6 = 7350 Hz; fmin = 8000 leaves none -> peak_freq_interp
+    x = g.generate_note(9000.0, 0.2)
+    assert t.hps_freq(x, FS, fmin=8000, fmax=10000) == t.peak_freq_interp(x, FS, fmin=8000, fmax=10000)
 
 
 def test_hps_result_always_inside_search_range():
@@ -310,7 +331,8 @@ def test_track_without_gap_detects_note_change():
 def test_track_background_noise_between_notes_not_read_as_notes():
     rng = np.random.default_rng(5)
     note = g.generate_note("A2", 1.0, harmonics=HARM)
-    quiet = rng.normal(0, 0.002, FS)                               # room noise, ~ -50 dB re note
+    quiet = rng.normal(0, 0.01, FS)                                # room noise, ~ -35 dB re note: above -40 dB,
+                                                                   # so only the noise-based threshold removes it
     x = np.concatenate([quiet, note, quiet])
     rows = t.track(x, FS)
     for tc, f, *_ in rows:
@@ -403,6 +425,28 @@ def test_cli_silence_file_reports_no_stable_note(tmp_path):
 
 def test_cli_rejects_bad_options(tmp_path):
     g.save_wav(tmp_path / "a.wav", g.generate_note("A3", 0.5))
-    assert _run_cli(tmp_path / "a.wav", "--method", "xyz").returncode != 0
-    assert _run_cli(tmp_path / "a.wav", "--frame", "-1").returncode != 0
-    assert _run_cli(tmp_path / "missing.wav").returncode != 0
+    assert _run_cli(tmp_path / "a.wav", "--method", "xyz").returncode == 2
+    assert _run_cli(tmp_path / "a.wav", "--frame", "-1").returncode == 2
+    r = _run_cli(tmp_path / "missing.wav")
+    assert r.returncode == 2 and "file not found" in r.stderr
+
+
+def test_cli_clear_errors_for_wrong_files(tmp_path):
+    (tmp_path / "song.mp3").write_bytes(b"ID3" + bytes(100))
+    r = _run_cli(tmp_path / "song.mp3")                               # wrong suffix
+    assert r.returncode == 2 and "not a WAV" in r.stderr
+    (tmp_path / "fake.wav").write_bytes(b"ID3" + bytes(100))          # MP3 bytes renamed to .wav
+    r = _run_cli(tmp_path / "fake.wav")
+    assert r.returncode == 2 and "could not read" in r.stderr
+    r = _run_cli(tmp_path)                                            # a folder
+    assert r.returncode == 2 and "is a folder" in r.stderr
+
+
+def test_cli_unquoted_path_with_spaces_works(tmp_path):
+    path = tmp_path / "my song.wav"
+    g.save_wav(path, g.generate_note("A2", 1.0, harmonics=HARM))
+    # the shell would split an unquoted path into several words: pass them separately
+    r = subprocess.run([sys.executable, str(ROOT / "tuner.py"), *str(path).split(" ")],
+                       capture_output=True, text=True, cwd=ROOT, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "A2" in r.stdout

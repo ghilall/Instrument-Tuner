@@ -82,9 +82,11 @@ def test_generate_note_missing_fundamental_has_no_energy_at_f0():
 
 
 def test_generate_note_skips_harmonics_above_nyquist():
-    x = g.generate_note(10000.0, 0.1, harmonics=(1.0, 1.0, 1.0))   # 2*f0 > fs/2
-    X = np.abs(np.fft.rfft(x))
+    x = g.generate_note(10000.0, 0.1, harmonics=(1.0, 1.0, 1.0))   # 3*f0 = 30 kHz > fs/2 = 22.05 kHz
+    X = np.abs(np.fft.rfft(x))                                      # 0.1 s -> bins 10 Hz apart
     assert np.argmax(X) * g.FS / len(x) == pytest.approx(10000.0, abs=20)
+    assert X[2000] > 0.5 * X.max()                                  # 2nd harmonic (20 kHz) is kept
+    assert X[1410] < 1e-6 * X.max()                                 # no alias of 30 kHz at 44.1 - 30 = 14.1 kHz
 
 
 def test_generate_note_decay_envelope():
@@ -150,3 +152,17 @@ def test_load_wav_stereo_to_mono(tmp_path):
     wavfile.write(tmp_path / "s.wav", 48000, st)
     y, fs = g.load_wav(tmp_path / "s.wav")
     assert fs == 48000 and y.ndim == 1 and np.allclose(y, 0)
+
+
+@pytest.mark.parametrize("data", [
+    np.array([-2**31, 0, 2**30], dtype=np.int32),
+    np.array([0, 128, 192], dtype=np.uint8),                         # 8-bit WAV is unsigned, 128 = zero
+    np.array([-1.0, 0.0, 0.5], dtype=np.float32),
+])
+def test_load_wav_other_formats_scaled_to_plus_minus_one(tmp_path, data):
+    from scipy.io import wavfile
+    wavfile.write(tmp_path / "f.wav", 8000, data)
+    y, fs = g.load_wav(tmp_path / "f.wav")
+    assert fs == 8000 and y.dtype == np.float64
+    assert np.all(np.abs(y) <= 1)
+    assert y == pytest.approx([-1.0, 0.0, 0.5])                      # full scale -> -1, zero -> 0, half -> 0.5
