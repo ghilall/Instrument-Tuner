@@ -21,6 +21,8 @@ import tuner as t
 
 OUTPUT_DIR = Path(__file__).parent / "output"
 RECORDINGS_DIR = Path(__file__).parent / "recordings"
+# audio formats a phone may save that load_wav cannot read (only WAV is supported)
+NON_WAV_AUDIO = (".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".3gp", ".amr", ".wma")
 SEED = 2026
 
 GUITAR = (1.0, 0.5, 0.35, 0.25, 0.15, 0.1)      # harmonic amplitudes of a guitar-like test tone
@@ -398,15 +400,26 @@ def _expected_note(stem: str) -> str | None:
 
 
 def _main_note(rows) -> tuple[str | None, float | None, float | None]:
-    """The note of a one-note recording: the longest run of frames with the same note.
+    """The note of a one-note recording: the note name with the most voiced frames.
 
-    Uses tuner.note_runs (the same runs as the tuner.py summary). For a file with
-    several notes this is only the longest one: record one note per file.
+    Frames are counted over the whole file, not per run, so short dropouts (silent
+    frames) that split the note into pieces do not matter. The frequency is the median
+    of all frames with that name; note and cents are recomputed from it (as in
+    tuner.note_runs). Returns (None, None, None) if that note has fewer than
+    MIN_RUN_FRAMES frames. For a file with several notes this is only the most
+    frequent one: record one note per file.
     """
-    runs = t.note_runs(rows)
-    if not runs:
+    freqs_by_note: dict[str, list[float]] = {}
+    for _, f, note, _ in rows:
+        if f is not None:
+            freqs_by_note.setdefault(note, []).append(f)
+    if not freqs_by_note:
         return None, None, None
-    note, _, _, f_med, cents, _ = max(runs, key=lambda r: r[5])
+    freqs = max(freqs_by_note.values(), key=len)   # ties: the note heard first
+    if len(freqs) < t.MIN_RUN_FRAMES:
+        return None, None, None
+    f_med = float(np.median(freqs))
+    note, cents = g.freq_to_note(f_med)
     return note, cents, f_med
 
 
@@ -459,7 +472,14 @@ def exp6_recordings(folder: Path = RECORDINGS_DIR) -> None:
     The expected note is read from the file name (e.g. guitar_E2.wav, E2_take2.wav).
     """
     folder = Path(folder)
-    files = sorted(folder.glob("*.wav")) if folder.is_dir() else []
+    # .wav in any letter case (glob is case-sensitive on macOS/Linux)
+    found = sorted(p for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []
+    files = [p for p in found if p.suffix.lower() == ".wav"]
+    # other audio formats cannot be read: say so instead of skipping them silently
+    for p in found:
+        if p.suffix.lower() in NON_WAV_AUDIO:
+            print(f"  warning: '{p.name}' is not a WAV file and is skipped: convert it to WAV "
+                  "(e.g. Audacity: File > Export > Export as WAV).")
     if not files:
         print(f"  no recordings found in {folder}\n"
               "  -> put phone recordings (WAV, one note per file) in that folder and\n"
@@ -472,7 +492,12 @@ def exp6_recordings(folder: Path = RECORDINGS_DIR) -> None:
         header += [f"{m}_note", f"{m}_cents", f"{m}_correct"]
     rows, n_correct = [], {m: 0 for m in METHODS}
     for path in files:
-        x, fs = g.load_wav(path)
+        try:
+            x, fs = g.load_wav(path)
+        except ValueError:                         # e.g. an MP3 renamed to .wav
+            print(f"  warning: could not read '{path.name}' as a WAV file and it is skipped: "
+                  "convert it to WAV (e.g. Audacity: File > Export > Export as WAV).")
+            continue
         expected = _expected_note(path.stem)
         if expected is None:
             print(f"  warning: no note name in '{path.name}' (use e.g. gitar_E2.wav); "
@@ -488,6 +513,9 @@ def exp6_recordings(folder: Path = RECORDINGS_DIR) -> None:
                 hps_frames, hps_f0 = frames, f_med
         rows.append(row)
         _plot_recording(path.stem.replace(" ", "_"), x, fs, hps_f0, hps_frames)
+    if not rows:                                   # every WAV was unreadable
+        print("  no readable WAV recordings. Skipped.")
+        return
     save_csv("recordings_results", header, rows)
 
     # Readable console table

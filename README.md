@@ -53,7 +53,7 @@ Results are reproducible: random numbers use a fixed seed.
 
 ## Recordings
 
-- WAV format (convert M4A recordings, e.g. with Audacity). Any sampling rate, mono or stereo.
+- WAV only (convert MP3/M4A recordings, e.g. with Audacity). Any sampling rate, mono or stereo.
 - One note per file, 5–10 s long; hold the low E string at least 10 s.
 - Put the played note in the file name so experiment 6 can check the result:
   `gitar_E2.wav`, `E2_take2.wav`, `gitar-a2.wav` (tokens separated by `_`, `-` or a space).
