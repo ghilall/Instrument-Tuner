@@ -373,9 +373,9 @@ def test_note_runs_same_note_split_by_silence_gives_two_runs():
     rows = [(0.0, 110.0, "A2", 0), (0.1, 110.0, "A2", 0), (0.2, 110.0, "A2", 0),
             (0.3, None, None, None),
             (0.4, 110.0, "A2", 0), (0.5, 110.0, "A2", 0), (0.6, 110.0, "A2", 0)]
-    # Documents current behaviour: silent frames do not end a run, so the same note
-    # before and after a pause is reported as ONE run.
-    assert len(t.note_runs(rows)) == 1
+    # A silent frame ends a run: the same note before and after a pause gives TWO runs.
+    runs = t.note_runs(rows)
+    assert [(r[0], r[1], r[2]) for r in runs] == [("A2", 0.0, 0.2), ("A2", 0.4, 0.6)]
 
 
 # =====================================================================

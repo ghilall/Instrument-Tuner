@@ -11,6 +11,7 @@ The tuner is meant for one note at a time (monophonic); it cannot separate chord
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 import numpy as np
 
@@ -224,19 +225,24 @@ def track(
 def note_runs(rows, min_frames: int = MIN_RUN_FRAMES) -> list[tuple[str, float, float, float, float, int]]:
     """Group consecutive voiced frames with the same note name.
 
+    A silent or skipped frame (freq None) ends a run, so the same note played twice
+    with a pause between gives two runs.
     Returns [(note, t_start, t_end, f_median, cents, n_frames), ...] for runs of at least
     min_frames frames (shorter runs are usually noise or a note change). The note and
     cents are recomputed from the median frequency of the run.
     """
     runs: list[list] = []                          # [note, t_start, t_end, [freqs]]
+    open_run = False                               # False after a silent frame
     for t, f, note, _ in rows:
         if f is None:
+            open_run = False
             continue
-        if runs and runs[-1][0] == note:
+        if open_run and runs[-1][0] == note:
             runs[-1][2] = t
             runs[-1][3].append(f)
         else:
             runs.append([note, t, t, [f]])
+            open_run = True
     result = []
     for _, t0, t1, freqs in runs:
         if len(freqs) >= min_frames:
@@ -256,7 +262,9 @@ def _positive(value: str) -> float:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Frame-by-frame instrument tuner.")
-    parser.add_argument("wav", help="recording (WAV file)")
+    # nargs="+": an unquoted path with spaces arrives as several words; they are joined again
+    parser.add_argument("wav", nargs="+",
+                        help="recording (WAV file); a path with spaces is best put in quotes")
     parser.add_argument("--method", default="hps", choices=["fft", "interp", "hps"])
     parser.add_argument("--frame", type=_positive, default=0.2, help="frame length [s]")
     parser.add_argument("--hop", type=_positive, default=0.05, help="hop between frames [s]")
@@ -264,7 +272,22 @@ if __name__ == "__main__":
                         help="silence threshold [dB] relative to the loudest frame")
     args = parser.parse_args()
 
-    signal, rate = load_wav(args.wav)
+    # clear messages for a wrong path or a non-WAV file (exit code 2, like other bad options)
+    wav_path = Path(" ".join(args.wav))
+    if wav_path.is_dir():
+        parser.error(f"{wav_path.resolve()} is a folder, not a file: give the path of a WAV file")
+    if not wav_path.is_file():
+        parser.error(f"file not found: {wav_path.resolve()}\n"
+                     "  (if the path contains spaces, put it in quotes)")
+    if wav_path.suffix.lower() != ".wav":
+        parser.error(f"'{wav_path.name}' is not a WAV file; only WAV is supported. "
+                     "Convert it to WAV first (e.g. with Audacity).")
+
+    try:
+        signal, rate = load_wav(wav_path)
+    except ValueError:                             # e.g. an MP3 renamed to .wav
+        parser.error(f"could not read '{wav_path.name}' as a WAV file (wrong format inside?); "
+                     "convert it to WAV (e.g. with Audacity).")
     rows = track(signal, rate, frame=args.frame, hop=args.hop, method=args.method,
                  silence_db=args.silence)
     for t, f, note, cents in rows:
